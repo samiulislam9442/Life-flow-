@@ -1,0 +1,6 @@
+{
+  "name": "LifeFlow",
+  "description": "Personal Life Management System for student productivity, daily routines, live time tracking, habits, reflections, and analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
