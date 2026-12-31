@@ -1,0 +1,156 @@
+generator client {
+  provider = "prisma-client-js"
+}
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+model User {
+  id String @id
+  email String @unique
+  displayName String
+  isDemo Boolean
+  passwordHash String
+  salt String
+  createdAt String
+  updatedAt String
+}
+
+model UserSettings {
+  userId String @id
+  timezone String
+  dateFormat String
+  timeFormat String
+  theme String
+  defaultStartTime String
+  notificationsEnabled Boolean
+  notifyUpcoming Boolean
+  notifyBreaks Boolean
+  notifyUnfinished Boolean
+  notifyReflection Boolean
+  notifyGoals Boolean
+  reminderLeadMinutes Int
+  updatedAt String
+}
+
+model Category {
+  id String @id
+  userId String
+  name String
+  description String
+  icon String
+  color String
+  dailyTargetMinutes Int
+  type String
+  isDeleted Boolean
+  createdAt String
+  updatedAt String
+  @@index([userId])
+}
+
+model DailyRoutine {
+  id String @id
+  userId String
+  date String
+  title String
+  description String
+  dailyGoal String
+  createdAt String
+  updatedAt String
+  @@index([userId])
+}
+
+model Activity {
+  id String @id
+  userId String
+  routineId String?
+  date String
+  title String
+  description String
+  categoryId String
+  categoryNameSnapshot String
+  categoryColorSnapshot String
+  categoryTypeSnapshot String
+  startTime String
+  endTime String
+  plannedMinutes Int
+  actualSeconds Int
+  status String
+  priority String
+  notes String
+  isUnscheduled Boolean
+  sortOrder Int
+  createdAt String
+  updatedAt String
+  @@index([userId])
+}
+
+model RoutineTemplate {
+  id String @id
+  userId String
+  title String
+  description String
+  dailyGoal String
+  repeatRule String
+  repeatWeekdays Int[]
+  repeatDates String[]
+  items Json
+  createdAt String
+  updatedAt String
+  @@index([userId])
+}
+
+model Reflection {
+  id String @id
+  userId String
+  date String
+  goodThings Json
+  improvements Json
+  tomorrowPlan Json
+  ratings Json
+  isCompleted Boolean
+  createdAt String
+  updatedAt String
+  @@index([userId])
+}
+
+model Goal {
+  id String @id
+  userId String
+  title String
+  description String
+  categoryId String?
+  timeframe String
+  startDate String
+  targetDate String
+  progress Int
+  status String
+  createdAt String
+  updatedAt String
+  @@index([userId])
+}
+
+model Habit {
+  id String @id
+  userId String
+  title String
+  description String
+  categoryId String?
+  targetPerWeek Int
+  createdAt String
+  updatedAt String
+  @@index([userId])
+}
+
+model HabitLog {
+  id String @id
+  userId String
+  habitId String
+  date String
+  completed Boolean
+  createdAt String
+  @@index([userId])
+}
+

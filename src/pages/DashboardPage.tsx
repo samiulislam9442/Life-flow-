@@ -20,6 +20,7 @@ import {
   Pie,
   Cell,
 } from 'recharts';
+import { StatusButtons } from '../components/StatusButtons.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { apiFetch } from '../lib/api.ts';
@@ -46,16 +47,7 @@ export function DashboardPage({ onQuickAdd, onEditActivity, onNavigate }: Dashbo
     user,
     settings,
     todayStr,
-    activeSession,
-    activeActivity,
-    liveElapsedSeconds,
-    startActivityTimer,
-    pauseTimer,
-    resumeTimer,
-    completeTimer,
-    skipTimer,
     dataRevision,
-    bumpRevision,
     isDark,
   } = useAuth();
   const { showToast } = useToast();
@@ -86,32 +78,6 @@ export function DashboardPage({ onQuickAdd, onEditActivity, onNavigate }: Dashbo
     loadToday();
   }, [loadToday, dataRevision]);
 
-  const handleQuickComplete = async (act: Activity) => {
-    try {
-      await apiFetch(`/api/activities/${act.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ status: 'completed' }),
-      });
-      bumpRevision();
-      showToast(`Completed: ${act.title}`, 'success');
-    } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Could not update activity', 'error');
-    }
-  };
-
-  const handleQuickSkip = async (act: Activity) => {
-    try {
-      await apiFetch(`/api/activities/${act.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ status: 'skipped' }),
-      });
-      bumpRevision();
-      showToast(`Skipped: ${act.title}`, 'info');
-    } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Could not skip activity', 'error');
-    }
-  };
-
   const nextPlanned = useMemo(
     () => activities.find((a) => a.status === 'planned') || null,
     [activities]
@@ -121,17 +87,14 @@ export function DashboardPage({ onQuickAdd, onEditActivity, onNavigate }: Dashbo
     return activities.slice(0, 8).map((a) => ({
       name: a.title.length > 14 ? `${a.title.slice(0, 14)}…` : a.title,
       Planned: a.plannedMinutes,
-      Actual:
-        activeActivity?.id === a.id
-          ? Math.round(liveElapsedSeconds / 60)
-          : Math.round(a.actualSeconds / 60),
+      Actual: Math.round(a.actualSeconds / 60),
     }));
-  }, [activities, activeActivity, liveElapsedSeconds]);
+  }, [activities]);
 
   const categoryDistribution = useMemo(() => {
     const map = new Map<string, { name: string; value: number; color: string }>();
     for (const a of activities) {
-      const secs = activeActivity?.id === a.id ? liveElapsedSeconds : a.actualSeconds;
+      const secs = a.actualSeconds;
       const mins = secs > 0 ? Math.max(1, Math.round(secs / 60)) : a.plannedMinutes;
       const existing = map.get(a.categoryNameSnapshot) || {
         name: a.categoryNameSnapshot,
@@ -142,16 +105,10 @@ export function DashboardPage({ onQuickAdd, onEditActivity, onNavigate }: Dashbo
       map.set(a.categoryNameSnapshot, existing);
     }
     return Array.from(map.values());
-  }, [activities, activeActivity, liveElapsedSeconds]);
+  }, [activities]);
 
   const greeting = getGreeting(settings?.timezone);
   const timeFmt = settings?.timeFormat || '12h';
-
-  // Active timer progress
-  const activePlannedSec = activeActivity ? activeActivity.plannedMinutes * 60 : 0;
-  const activeProgressPct =
-    activePlannedSec > 0 ? Math.min(100, Math.round((liveElapsedSeconds / activePlannedSec) * 100)) : 0;
-  const activeRemainingSec = activePlannedSec - liveElapsedSeconds;
 
   return (
     <div className="space-y-6">
@@ -221,162 +178,23 @@ export function DashboardPage({ onQuickAdd, onEditActivity, onNavigate }: Dashbo
 
       {/* Main Split: Today's Schedule & Current Activity Timer */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Current Activity / Live Timer */}
-        <section className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-              Current Activity
-            </h2>
-            <button
-              type="button"
-              onClick={() => onNavigate('running')}
-              className="inline-flex items-center gap-1 text-xs font-medium text-[#0D904F] dark:text-emerald-400 hover:underline whitespace-nowrap"
-            >
-              <span>Focus View</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {activeSession && activeActivity ? (
-            <div className="space-y-4">
-              <div>
-                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                  <span
-                    className="w-2 h-2 rounded-full shrink-0"
-                    style={{ backgroundColor: activeActivity.categoryColorSnapshot }}
-                  />
-                  <span>{activeActivity.categoryNameSnapshot}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{activeSession.state === 'running' ? 'Running' : 'Paused'}</span>
-                </div>
-                <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-white mt-1">
-                  {activeActivity.title}
-                </h3>
-              </div>
-
-              <div className="py-4 px-4 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-center space-y-1">
-                <p className="font-mono text-4xl font-semibold tracking-tight text-slate-900 dark:text-white tabular-nums">
-                  {formatHMS(liveElapsedSeconds)}
-                </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                  Planned {formatDurationMinutes(activeActivity.plannedMinutes)}
-                  {' · '}
-                  {activeRemainingSec >= 0
-                    ? `${formatDurationSeconds(activeRemainingSec)} remaining`
-                    : `${formatDurationSeconds(Math.abs(activeRemainingSec))} overtime`}
-                </p>
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="flex justify-between text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                  <span>Progress</span>
-                  <span>{activeProgressPct}%</span>
-                </div>
-                <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                  <div
-                    className="h-full bg-[#0D904F] transition-all"
-                    style={{ width: `${activeProgressPct}%` }}
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2 pt-1">
-                {activeSession.state === 'running' ? (
-                  <button
-                    type="button"
-                    onClick={pauseTimer}
-                    className="inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-                  >
-                    <Pause className="w-4 h-4" />
-                    <span>Pause</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={resumeTimer}
-                    className="inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-[#0D904F] hover:bg-[#0B7A43] text-sm font-medium text-white"
-                  >
-                    <Play className="w-4 h-4" />
-                    <span>Resume</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={completeTimer}
-                  className="inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-[#0D904F] hover:bg-[#0B7A43] text-sm font-medium text-white"
-                >
-                  <Check className="w-4 h-4" />
-                  <span>Complete</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={skipTimer}
-                  className="inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
-                >
-                  <SkipForward className="w-4 h-4" />
-                  <span>Skip</span>
-                </button>
-              </div>
-            </div>
-          ) : nextPlanned ? (
-            <div className="space-y-4">
-              <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 space-y-2">
-                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                  <span
-                    className="w-2 h-2 rounded-full shrink-0"
-                    style={{ backgroundColor: nextPlanned.categoryColorSnapshot }}
-                  />
-                  <span>Next Scheduled</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="tabular-nums">
-                    {formatClockTime(nextPlanned.startTime, timeFmt)} – {formatClockTime(nextPlanned.endTime, timeFmt)}
-                  </span>
-                </div>
-                <p className="font-display text-base font-semibold text-slate-900 dark:text-white">
-                  {nextPlanned.title}
-                </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {nextPlanned.categoryNameSnapshot} · Planned {formatDurationMinutes(nextPlanned.plannedMinutes)}
-                </p>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => startActivityTimer(nextPlanned.id)}
-                  className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#0D904F] hover:bg-[#0B7A43] text-white text-sm font-medium transition-colors"
-                >
-                  <Play className="w-4 h-4" />
-                  <span>Start Activity Timer</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleQuickComplete(nextPlanned)}
-                  title="Mark completed"
-                  className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-                >
-                  <Check className="w-4 h-4" />
-                </button>
-              </div>
+        {/* Next activity */}
+        <section className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+          <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">Current Activity</h2>
+          {nextPlanned ? (
+            <div className="space-y-3">
+              <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                {formatClockTime(nextPlanned.startTime, timeFmt)} – {formatClockTime(nextPlanned.endTime, timeFmt)} ·{' '}
+                {formatDurationMinutes(nextPlanned.plannedMinutes)}
+              </p>
+              <p className="font-display text-lg font-semibold text-slate-900 dark:text-white">{nextPlanned.title}</p>
+              <StatusButtons activity={nextPlanned} />
             </div>
           ) : (
             <div className="py-8 text-center space-y-3">
-              <Clock className="w-8 h-8 text-slate-400 mx-auto" />
-              <div className="space-y-1">
-                <p className="text-sm font-medium text-slate-900 dark:text-white">No pending activities</p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Add a study block or apply a saved routine template to start tracking.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={onQuickAdd}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0D904F] hover:bg-[#0B7A43] text-white text-sm font-medium"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Add Activity</span>
+              <p className="text-sm text-slate-600 dark:text-slate-300">No pending activities</p>
+              <button type="button" onClick={onQuickAdd} className="px-4 py-2 rounded-lg bg-[#0D904F] text-white text-sm font-medium">
+                Add Activity
               </button>
             </div>
           )}
@@ -427,8 +245,6 @@ export function DashboardPage({ onQuickAdd, onEditActivity, onNavigate }: Dashbo
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {activities.map((act) => {
-                const isRunningThis = activeActivity?.id === act.id;
-                const displayActual = isRunningThis ? liveElapsedSeconds : act.actualSeconds;
                 return (
                   <div
                     key={act.id}
@@ -458,11 +274,11 @@ export function DashboardPage({ onQuickAdd, onEditActivity, onNavigate }: Dashbo
                           </span>
                           <span aria-hidden="true">·</span>
                           <span>Planned {formatDurationMinutes(act.plannedMinutes)}</span>
-                          {displayActual > 0 && (
+                          {act.actualSeconds > 0 && (
                             <>
                               <span aria-hidden="true">·</span>
                               <span className="text-[#0D904F] dark:text-emerald-400 font-medium">
-                                Actual {formatDurationSeconds(displayActual)}
+                                Actual {formatDurationSeconds(act.actualSeconds)}
                               </span>
                             </>
                           )}
@@ -476,40 +292,8 @@ export function DashboardPage({ onQuickAdd, onEditActivity, onNavigate }: Dashbo
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0 pl-5 sm:pl-0">
-                      {(act.status === 'planned' || act.status === 'paused') && !isRunningThis && (
-                        <button
-                          type="button"
-                          onClick={() => startActivityTimer(act.id)}
-                          title="Start timer"
-                          aria-label={`Start timer for ${act.title}`}
-                          className="p-2 rounded-lg text-[#0D904F] dark:text-emerald-400 hover:bg-[#0D904F]/10 transition-colors"
-                        >
-                          <Play className="w-4 h-4" />
-                        </button>
-                      )}
-                      {act.status !== 'completed' && !isRunningThis && (
-                        <button
-                          type="button"
-                          onClick={() => handleQuickComplete(act)}
-                          title="Mark completed"
-                          aria-label={`Complete ${act.title}`}
-                          className="p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                        >
-                          <Check className="w-4 h-4" />
-                        </button>
-                      )}
-                      {act.status === 'planned' && !isRunningThis && (
-                        <button
-                          type="button"
-                          onClick={() => handleQuickSkip(act)}
-                          title="Skip activity"
-                          aria-label={`Skip ${act.title}`}
-                          className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                        >
-                          <SkipForward className="w-4 h-4" />
-                        </button>
-                      )}
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0 pl-5 sm:pl-0">
+                      <StatusButtons activity={act} />
                       <button
                         type="button"
                         onClick={() => onEditActivity(act)}

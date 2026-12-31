@@ -3,7 +3,6 @@ import { apiFetch, setInMemoryToken } from '../lib/api.ts';
 import { getLocalTodayStr } from '../lib/time.ts';
 import type {
   Activity,
-  ActivitySession,
   Category,
   ThemePreference,
   UserProfile,
@@ -15,9 +14,6 @@ interface AuthContextValue {
   user: UserProfile | null;
   settings: UserSettings | null;
   categories: Category[];
-  activeSession: ActivitySession | null;
-  activeActivity: Activity | null;
-  liveElapsedSeconds: number;
   loading: boolean;
   isDark: boolean;
   todayStr: string;
@@ -26,15 +22,9 @@ interface AuthContextValue {
   loginDemo: () => Promise<void>;
   logout: () => Promise<void>;
   refreshCategories: () => Promise<void>;
-  refreshActiveSession: () => Promise<void>;
   updateSettingsState: (next: UserSettings) => void;
   updateUserState: (next: UserProfile) => void;
   toggleTheme: () => Promise<void>;
-  startActivityTimer: (activityId: string) => Promise<boolean>;
-  pauseTimer: () => Promise<void>;
-  resumeTimer: () => Promise<void>;
-  completeTimer: () => Promise<void>;
-  skipTimer: () => Promise<void>;
   dataRevision: number;
   bumpRevision: () => void;
 }
@@ -52,9 +42,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [settings, setSettings] = useState<UserSettings | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
-  const [activeSession, setActiveSession] = useState<ActivitySession | null>(null);
-  const [activeActivity, setActiveActivity] = useState<Activity | null>(null);
-  const [liveElapsedSeconds, setLiveElapsedSeconds] = useState(0);
   const [loading, setLoading] = useState(true);
   const [guestTheme, setGuestTheme] = useState<ThemePreference>('light');
   const [dataRevision, setDataRevision] = useState(0);
@@ -72,15 +59,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     document.documentElement.classList.toggle('dark', isDark);
   }, [isDark]);
 
-  const computeLiveSeconds = useCallback((session: ActivitySession | null): number => {
-    if (!session) return 0;
-    if (session.state === 'running') {
-      const elapsedSinceStart = Math.max(0, Math.floor((Date.now() - Date.parse(session.startedAt)) / 1000));
-      return session.accumulatedSeconds + elapsedSinceStart;
-    }
-    return session.accumulatedSeconds;
-  }, []);
-
   const refreshCategories = useCallback(async () => {
     try {
       const res = await apiFetch<{ categories: Category[] }>('/api/categories');
@@ -89,19 +67,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // Ignore if unauthenticated
     }
   }, []);
-
-  const refreshActiveSession = useCallback(async () => {
-    try {
-      const res = await apiFetch<{ session: ActivitySession | null; activity: Activity | null }>(
-        '/api/sessions/active'
-      );
-      setActiveSession(res.session);
-      setActiveActivity(res.activity);
-      setLiveElapsedSeconds(computeLiveSeconds(res.session));
-    } catch {
-      // Ignore if unauthenticated
-    }
-  }, [computeLiveSeconds]);
 
   // Initial session restore on mount / browser refresh
   useEffect(() => {
@@ -112,7 +77,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (!mounted) return;
         setUser(res.user);
         setSettings(res.settings);
-        await Promise.all([refreshCategories(), refreshActiveSession()]);
+        await refreshCategories();
       } catch {
         // Not signed in yet
       } finally {
@@ -122,17 +87,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       mounted = false;
     };
-  }, [refreshCategories, refreshActiveSession]);
-
-  // Accurate timestamp-based timer tick
-  useEffect(() => {
-    setLiveElapsedSeconds(computeLiveSeconds(activeSession));
-    if (!activeSession || activeSession.state !== 'running') return;
-    const id = setInterval(() => {
-      setLiveElapsedSeconds(computeLiveSeconds(activeSession));
-    }, 1000);
-    return () => clearInterval(id);
-  }, [activeSession, computeLiveSeconds]);
+  }, [refreshCategories]);
 
   // Optional browser reminders when enabled and permitted
   useEffect(() => {
@@ -188,7 +143,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setInMemoryToken(res.sessionToken);
     setUser(res.user);
     setSettings(res.settings);
-    await Promise.all([refreshCategories(), refreshActiveSession()]);
+    await refreshCategories();
     bumpRevision();
   };
 
@@ -201,7 +156,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setInMemoryToken(res.sessionToken);
     setUser(res.user);
     setSettings(res.settings);
-    await Promise.all([refreshCategories(), refreshActiveSession()]);
+    await refreshCategories();
     bumpRevision();
   };
 
@@ -215,7 +170,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setInMemoryToken(res.sessionToken);
     setUser(res.user);
     setSettings(res.settings);
-    await Promise.all([refreshCategories(), refreshActiveSession()]);
+    await refreshCategories();
     bumpRevision();
   };
 
@@ -229,9 +184,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(null);
     setSettings(null);
     setCategories([]);
-    setActiveSession(null);
-    setActiveActivity(null);
-    setLiveElapsedSeconds(0);
   };
 
   const toggleTheme = async () => {
@@ -253,79 +205,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const startActivityTimer = async (activityId: string): Promise<boolean> => {
-    try {
-      const res = await apiFetch<{ session: ActivitySession; activity: Activity }>('/api/sessions/start', {
-        method: 'POST',
-        body: JSON.stringify({ activityId }),
-      });
-      setActiveSession(res.session);
-      setActiveActivity(res.activity);
-      setLiveElapsedSeconds(computeLiveSeconds(res.session));
-      bumpRevision();
-      showToast(`Timer started: ${res.activity.title}`, 'success');
-      return true;
-    } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Unable to start timer', 'error');
-      return false;
-    }
-  };
-
-  const pauseTimer = async () => {
-    try {
-      const res = await apiFetch<{ session: ActivitySession; activity: Activity | null }>('/api/sessions/pause', {
-        method: 'POST',
-      });
-      setActiveSession(res.session);
-      setActiveActivity(res.activity);
-      setLiveElapsedSeconds(res.session.accumulatedSeconds);
-      bumpRevision();
-      showToast('Timer paused — paused time is not counted.', 'info');
-    } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Unable to pause timer', 'error');
-    }
-  };
-
-  const resumeTimer = async () => {
-    try {
-      const res = await apiFetch<{ session: ActivitySession; activity: Activity | null }>('/api/sessions/resume', {
-        method: 'POST',
-      });
-      setActiveSession(res.session);
-      setActiveActivity(res.activity);
-      bumpRevision();
-      showToast('Timer resumed.', 'success');
-    } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Unable to resume timer', 'error');
-    }
-  };
-
-  const completeTimer = async () => {
-    try {
-      await apiFetch('/api/sessions/complete', { method: 'POST' });
-      setActiveSession(null);
-      setActiveActivity(null);
-      setLiveElapsedSeconds(0);
-      bumpRevision();
-      showToast('Activity completed and actual duration saved.', 'success');
-    } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Unable to complete timer', 'error');
-    }
-  };
-
-  const skipTimer = async () => {
-    try {
-      await apiFetch('/api/sessions/skip', { method: 'POST' });
-      setActiveSession(null);
-      setActiveActivity(null);
-      setLiveElapsedSeconds(0);
-      bumpRevision();
-      showToast('Activity marked as skipped.', 'info');
-    } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Unable to skip activity', 'error');
-    }
-  };
-
   const todayStr = getLocalTodayStr(settings?.timezone);
 
   return (
@@ -334,9 +213,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         settings,
         categories,
-        activeSession,
-        activeActivity,
-        liveElapsedSeconds,
         loading,
         isDark,
         todayStr,
@@ -345,15 +221,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         loginDemo,
         logout,
         refreshCategories,
-        refreshActiveSession,
         updateSettingsState: setSettings,
         updateUserState: setUser,
         toggleTheme,
-        startActivityTimer,
-        pauseTimer,
-        resumeTimer,
-        completeTimer,
-        skipTimer,
         dataRevision,
         bumpRevision,
       }}

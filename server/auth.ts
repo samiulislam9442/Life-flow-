@@ -4,6 +4,7 @@ import type { Request, Response, NextFunction } from 'express';
 const SESSION_COOKIE_NAME = 'lifeflow_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const RUNTIME_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+if (process.env.VERCEL && !process.env.SESSION_SECRET) throw new Error('SESSION_SECRET is not set');
 
 export interface AuthRequest extends Request {
   userId?: string;

@@ -10,7 +10,6 @@ import { AppShell, type NavSection } from './components/AppShell.tsx';
 import { ActivityModal } from './components/ActivityModal.tsx';
 import { DashboardPage } from './pages/DashboardPage.tsx';
 import { DailyRoutinePage } from './pages/DailyRoutinePage.tsx';
-import { RunningActivityPage } from './pages/RunningActivityPage.tsx';
 import { CategoriesPage } from './pages/CategoriesPage.tsx';
 import { GoalsHabitsPage } from './pages/GoalsHabitsPage.tsx';
 import { ReflectionPage } from './pages/ReflectionPage.tsx';
@@ -61,7 +60,6 @@ function AppContent() {
           />
         )}
         {section === 'routine' && <DailyRoutinePage />}
-        {section === 'running' && <RunningActivityPage />}
         {section === 'categories' && <CategoriesPage />}
         {section === 'goals' && <GoalsHabitsPage />}
         {section === 'reflection' && <ReflectionPage />}

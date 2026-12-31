@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import {
   LayoutDashboard,
   CalendarDays,
-  Timer,
   Tags,
   Target,
   BookOpenText,
@@ -17,12 +16,10 @@ import {
   LogOut,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
-import { formatHMS } from '../lib/time.ts';
 
 export type NavSection =
   | 'dashboard'
   | 'routine'
-  | 'running'
   | 'categories'
   | 'goals'
   | 'reflection'
@@ -37,7 +34,6 @@ export const NAV_ITEMS: Array<{
 }> = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'routine', label: 'Daily Routine', icon: CalendarDays },
-  { id: 'running', label: 'Running Activity', icon: Timer },
   { id: 'categories', label: 'Categories', icon: Tags },
   { id: 'goals', label: 'Goals & Habits', icon: Target },
   { id: 'reflection', label: 'Daily Reflection', icon: BookOpenText },
@@ -59,9 +55,6 @@ export function AppShell({ activeSection, onNavigate, onQuickAdd, children }: Ap
     isDark,
     toggleTheme,
     logout,
-    activeSession,
-    activeActivity,
-    liveElapsedSeconds,
   } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
@@ -126,36 +119,10 @@ export function AppShell({ activeSection, onNavigate, onQuickAdd, children }: Ap
                 <Icon className="w-4 h-4 shrink-0" />
                 <span className="truncate">{item.label}</span>
               </span>
-              {item.id === 'running' && activeSession && (
-                <span className="font-mono text-xs tabular-nums text-[#0D904F] dark:text-emerald-400 shrink-0">
-                  {formatHMS(liveElapsedSeconds)}
-                </span>
-              )}
             </button>
           );
         })}
       </nav>
-
-      {activeSession && activeActivity && (
-        <div className="mx-3 mb-3 p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60">
-          <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 mb-1">
-            <span>{activeSession.state === 'running' ? 'Timer Running' : 'Timer Paused'}</span>
-            <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100">
-              {formatHMS(liveElapsedSeconds)}
-            </span>
-          </div>
-          <p className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
-            {activeActivity.title}
-          </p>
-          <button
-            type="button"
-            onClick={() => handleNavClick('running')}
-            className="mt-2 text-xs font-medium text-[#0D904F] dark:text-emerald-400 hover:underline"
-          >
-            Open Live Timer
-          </button>
-        </div>
-      )}
 
       <div className="p-3 border-t border-slate-200 dark:border-slate-800 shrink-0">
         <div className="flex items-center gap-3 px-2 py-1.5">

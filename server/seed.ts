@@ -10,7 +10,7 @@ import type {
   HabitLog,
   RoutineTemplate,
   UserSettings,
-} from '../src/types/lifeflow.ts';
+} from '../src/types/lifeflow.js';
 import { format, subDays } from 'date-fns';
 
 export interface DefaultCategoryDef {

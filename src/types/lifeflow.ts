@@ -1,6 +1,6 @@
 export type CategoryType = 'productive' | 'personal' | 'rest' | 'distraction' | 'neutral';
 
-export type ActivityStatus = 'planned' | 'running' | 'paused' | 'completed' | 'skipped' | 'missed';
+export type ActivityStatus = 'planned' | 'completed' | 'partial' | 'skipped' | 'missed';
 
 export type ActivityPriority = 'low' | 'medium' | 'high';
 
@@ -85,20 +85,6 @@ export interface Activity {
   notes: string;
   isUnscheduled: boolean;
   sortOrder: number;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface ActivitySession {
-  id: string;
-  userId: string;
-  activityId: string;
-  date: string; // YYYY-MM-DD
-  startedAt: string; // ISO
-  pausedAt: string | null;
-  endedAt: string | null;
-  accumulatedSeconds: number;
-  state: 'running' | 'paused' | 'completed' | 'skipped';
   createdAt: string;
   updatedAt: string;
 }
@@ -208,7 +194,6 @@ export interface LifeFlowDatabase {
   categories: Category[];
   dailyRoutines: DailyRoutine[];
   activities: Activity[];
-  activitySessions: ActivitySession[];
   routineTemplates: RoutineTemplate[];
   reflections: DailyReflection[];
   goals: Goal[];

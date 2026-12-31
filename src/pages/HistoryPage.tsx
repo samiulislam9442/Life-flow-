@@ -192,7 +192,7 @@ export function HistoryPage() {
           <option value="">All Statuses</option>
           <option value="completed">Completed</option>
           <option value="missed">Missed</option>
-          <option value="skipped">Skipped</option>
+          <option value="partial">Partial</option>
           <option value="planned">Planned</option>
         </select>
 

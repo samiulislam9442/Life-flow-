@@ -84,9 +84,9 @@ export function AuthScreen() {
 
             <div className="grid grid-cols-2 gap-4 pt-2 border-t border-slate-200 dark:border-slate-800">
               <div>
-                <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">Timestamped Timers</p>
+                <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">Simple Task Tracking</p>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Survives page refreshes without counting paused breaks.
+                  Mark each task completed, partial, or not done.
                 </p>
               </div>
               <div>

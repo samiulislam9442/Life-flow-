@@ -1,75 +1,66 @@
-import fs from 'fs';
-import path from 'path';
-import type { LifeFlowDatabase } from '../src/types/lifeflow.ts';
+import { PrismaClient } from '@prisma/client';
+import type { LifeFlowDatabase } from '../src/types/lifeflow.js';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const DB_FILE = path.resolve(DATA_DIR, 'lifeflow-store.json');
+const g = globalThis as unknown as { prisma?: PrismaClient };
+const prisma = g.prisma ?? (g.prisma = new PrismaClient());
 
-const EMPTY_DB: LifeFlowDatabase = {
-  users: [],
-  userSettings: [],
-  categories: [],
-  dailyRoutines: [],
-  activities: [],
-  activitySessions: [],
-  routineTemplates: [],
-  reflections: [],
-  goals: [],
-  habits: [],
-  habitLogs: [],
-};
+// [collection name, prisma model, primary key]
+const TABLES = [
+  ['users', 'user', 'id'],
+  ['userSettings', 'userSettings', 'userId'],
+  ['categories', 'category', 'id'],
+  ['dailyRoutines', 'dailyRoutine', 'id'],
+  ['activities', 'activity', 'id'],
+  ['routineTemplates', 'routineTemplate', 'id'],
+  ['reflections', 'reflection', 'id'],
+  ['goals', 'goal', 'id'],
+  ['habits', 'habit', 'id'],
+  ['habitLogs', 'habitLog', 'id'],
+] as const;
 
-let cache: LifeFlowDatabase | null = null;
-
-function ensureDataDir(): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
+export interface Scope {
+  userId?: string;
+  email?: string;
 }
 
-export function loadDb(): LifeFlowDatabase {
-  if (cache) return cache;
-  ensureDataDir();
-  if (!fs.existsSync(DB_FILE)) {
-    cache = structuredClone(EMPTY_DB);
-    saveDb(cache);
-    return cache;
-  }
-  try {
-    const raw = fs.readFileSync(DB_FILE, 'utf8');
-    const parsed = JSON.parse(raw) as Partial<LifeFlowDatabase>;
-    cache = {
-      users: Array.isArray(parsed.users) ? parsed.users : [],
-      userSettings: Array.isArray(parsed.userSettings) ? parsed.userSettings : [],
-      categories: Array.isArray(parsed.categories) ? parsed.categories : [],
-      dailyRoutines: Array.isArray(parsed.dailyRoutines) ? parsed.dailyRoutines : [],
-      activities: Array.isArray(parsed.activities) ? parsed.activities : [],
-      activitySessions: Array.isArray(parsed.activitySessions) ? parsed.activitySessions : [],
-      routineTemplates: Array.isArray(parsed.routineTemplates) ? parsed.routineTemplates : [],
-      reflections: Array.isArray(parsed.reflections) ? parsed.reflections : [],
-      goals: Array.isArray(parsed.goals) ? parsed.goals : [],
-      habits: Array.isArray(parsed.habits) ? parsed.habits : [],
-      habitLogs: Array.isArray(parsed.habitLogs) ? parsed.habitLogs : [],
-    };
-    return cache;
-  } catch (err) {
-    console.error('Failed to load database file, initializing fresh store:', err);
-    cache = structuredClone(EMPTY_DB);
-    return cache;
-  }
+/** Loads only the rows belonging to the requested user(s). */
+export async function loadDb(scope: Scope): Promise<LifeFlowDatabase> {
+  const or: object[] = [];
+  if (scope.userId) or.push({ id: scope.userId });
+  if (scope.email) or.push({ email: scope.email });
+  const users = or.length ? await prisma.user.findMany({ where: { OR: or } }) : [];
+  const ids = users.map((u) => u.id);
+  const data: any = { users };
+  await Promise.all(
+    TABLES.slice(1).map(async ([name, model]) => {
+      data[name] = ids.length ? await (prisma as any)[model].findMany({ where: { userId: { in: ids } } }) : [];
+    })
+  );
+  return data as LifeFlowDatabase;
 }
 
-export function saveDb(db: LifeFlowDatabase): void {
-  ensureDataDir();
-  cache = db;
-  const tmpFile = `${DB_FILE}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(db, null, 2), 'utf8');
-  fs.renameSync(tmpFile, DB_FILE);
-}
+const snapshot = (rows: any[], key: string) => new Map<string, string>(rows.map((r) => [r[key], JSON.stringify(r)]));
 
-export function mutateDb<T>(fn: (db: LifeFlowDatabase) => T): T {
-  const db = loadDb();
+/** Runs fn on the loaded rows, then saves only what changed, in one transaction. */
+export async function mutateDb<T>(scope: Scope, fn: (db: LifeFlowDatabase) => T): Promise<T> {
+  const db = (await loadDb(scope)) as any;
+  const before = TABLES.map(([name, , key]) => snapshot(db[name], key));
   const result = fn(db);
-  saveDb(db);
+  const ops: any[] = [];
+  TABLES.forEach(([name, model, key], i) => {
+    const table = (prisma as any)[model];
+    const old = before[i];
+    const now = snapshot(db[name], key);
+    const removed = [...old.keys()].filter((id) => !now.has(id));
+    if (removed.length) ops.push(table.deleteMany({ where: { [key]: { in: removed } } }));
+    const added = db[name].filter((r: any) => !old.has(r[key]));
+    if (added.length) ops.push(table.createMany({ data: added }));
+    for (const r of db[name]) {
+      if (old.has(r[key]) && old.get(r[key]) !== now.get(r[key])) {
+        ops.push(table.update({ where: { [key]: r[key] }, data: r }));
+      }
+    }
+  });
+  if (ops.length) await prisma.$transaction(ops);
   return result;
 }

@@ -16,6 +16,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { addDays, format, parseISO, subDays } from 'date-fns';
+import { StatusButtons } from '../components/StatusButtons.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useToast } from '../context/ToastContext.tsx';
 import { apiFetch } from '../lib/api.ts';
@@ -35,7 +36,7 @@ const WEEKDAYS = [
 ];
 
 export function DailyRoutinePage() {
-  const { todayStr, settings, startActivityTimer, activeActivity, bumpRevision, dataRevision } = useAuth();
+  const { todayStr, settings, bumpRevision, dataRevision } = useAuth();
   const { showToast } = useToast();
 
   const [selectedDate, setSelectedDate] = useState(todayStr);
@@ -128,18 +129,6 @@ export function DailyRoutinePage() {
     }
   };
 
-  const handleStatusChange = async (act: Activity, status: 'completed' | 'skipped' | 'planned') => {
-    try {
-      await apiFetch(`/api/activities/${act.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ status }),
-      });
-      bumpRevision();
-      showToast(`Marked "${act.title}" as ${status}.`, 'success');
-    } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Failed to update status', 'error');
-    }
-  };
 
   const handleDeleteActivity = async () => {
     if (!deleteTarget) return;
@@ -510,7 +499,6 @@ export function DailyRoutinePage() {
             ) : (
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
                 {activities.map((act, idx) => {
-                  const isRunning = activeActivity?.id === act.id;
                   const checkedForCopy = selectedCopyIds.includes(act.id);
                   return (
                     <div key={act.id} className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -560,7 +548,7 @@ export function DailyRoutinePage() {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1 shrink-0 pl-7 sm:pl-0">
+                      <div className="flex flex-wrap items-center gap-1 shrink-0 pl-7 sm:pl-0">
                         <button
                           type="button"
                           onClick={() => handleMove(idx, -1)}
@@ -580,45 +568,7 @@ export function DailyRoutinePage() {
                           <ArrowDown className="w-4 h-4" />
                         </button>
 
-                        {!isRunning && act.status === 'planned' && (
-                          <button
-                            type="button"
-                            onClick={() => startActivityTimer(act.id)}
-                            title="Start timer"
-                            className="p-1.5 rounded-md text-[#0D904F] dark:text-emerald-400 hover:bg-[#0D904F]/10"
-                          >
-                            <Play className="w-4 h-4" />
-                          </button>
-                        )}
-                        {act.status !== 'completed' ? (
-                          <button
-                            type="button"
-                            onClick={() => handleStatusChange(act, 'completed')}
-                            title="Mark completed"
-                            className="p-1.5 rounded-md text-slate-500 hover:text-[#0D904F] hover:bg-slate-100 dark:hover:bg-slate-800"
-                          >
-                            <Check className="w-4 h-4" />
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => handleStatusChange(act, 'planned')}
-                            title="Reopen as planned"
-                            className="px-2 py-1 text-xs rounded-md text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
-                          >
-                            Reopen
-                          </button>
-                        )}
-                        {act.status === 'planned' && (
-                          <button
-                            type="button"
-                            onClick={() => handleStatusChange(act, 'skipped')}
-                            title="Skip"
-                            className="p-1.5 rounded-md text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
-                          >
-                            <SkipForward className="w-4 h-4" />
-                          </button>
-                        )}
+                        <StatusButtons activity={act} />
                         <button
                           type="button"
                           onClick={() => {

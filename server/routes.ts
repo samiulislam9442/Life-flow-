@@ -9,20 +9,26 @@ import {
   signSessionToken,
   verifyPassword,
   type AuthRequest,
-} from './auth.ts';
-import { loadDb, mutateDb } from './db.ts';
-import { buildDemoSeedData, createDefaultCategories, createDefaultSettings } from './seed.ts';
+} from './auth.js';
+import { loadDb, mutateDb } from './db.js';
+import { buildDemoSeedData, createDefaultCategories, createDefaultSettings } from './seed.js';
 import type {
   Activity,
-  ActivitySession,
   Category,
   DaySummaryStats,
   LifeFlowDatabase,
   RoutineTemplate,
-} from '../src/types/lifeflow.ts';
+} from '../src/types/lifeflow.js';
 import { eachDayOfInterval, format, getDay, parseISO } from 'date-fns';
 
 export const apiRouter = express.Router();
+
+// Express 4 does not catch rejected promises, so forward them to the error handler.
+for (const method of ['get', 'post', 'put', 'patch', 'delete'] as const) {
+  const original = (apiRouter as any)[method].bind(apiRouter);
+  (apiRouter as any)[method] = (path: string, ...handlers: any[]) =>
+    original(path, ...handlers.map((h) => (req: any, res: any, next: any) => Promise.resolve(h(req, res, next)).catch(next)));
+}
 
 const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
 const timeRegex = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -51,6 +57,7 @@ function computeDayStats(activities: Activity[], date: string): DaySummaryStats 
   let totalPlannedStudyMinutes = 0;
   let actualStudySeconds = 0;
   let productiveSeconds = 0;
+  let partialActivities = 0;
   let breakSeconds = 0;
   let distractionSeconds = 0;
   let plannedTotalMinutes = 0;
@@ -63,6 +70,8 @@ function computeDayStats(activities: Activity[], date: string): DaySummaryStats 
 
     if (act.status === 'completed') {
       completedActivities += 1;
+    } else if (act.status === 'partial') {
+      partialActivities += 1;
     } else if (act.status === 'missed' || act.status === 'skipped') {
       missedOrSkippedActivities += 1;
     } else {
@@ -85,7 +94,7 @@ function computeDayStats(activities: Activity[], date: string): DaySummaryStats 
   }
 
   const completionPercentage =
-    totalPlannedActivities > 0 ? Math.round((completedActivities / totalPlannedActivities) * 100) : 0;
+    totalPlannedActivities > 0 ? Math.round(((completedActivities + partialActivities * 0.5) / totalPlannedActivities) * 100) : 0;
 
   return {
     date,
@@ -134,7 +143,7 @@ const registerSchema = z.object({
   timezone: z.string().trim().max(80).optional(),
 });
 
-apiRouter.post('/auth/register', (req, res) => {
+apiRouter.post('/auth/register', async (req, res) => {
   const parsed = registerSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid registration data' });
@@ -145,7 +154,7 @@ apiRouter.post('/auth/register', (req, res) => {
   const now = new Date().toISOString();
 
   try {
-    const result = mutateDb((db) => {
+    const result = await mutateDb({ email }, (db) => {
       if (db.users.some((u) => u.email.toLowerCase() === email)) {
         throw new Error('EMAIL_EXISTS');
       }
@@ -190,14 +199,14 @@ const loginSchema = z.object({
   password: z.string().min(1),
 });
 
-apiRouter.post('/auth/login', (req, res) => {
+apiRouter.post('/auth/login', async (req, res) => {
   const parsed = loginSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Please provide a valid email and password.' });
     return;
   }
 
-  const db = loadDb();
+  const db = await loadDb({ email });
   const email = parsed.data.email.toLowerCase();
   const user = db.users.find((u) => u.email.toLowerCase() === email);
   if (!user || !verifyPassword(parsed.data.password, user.passwordHash, user.salt)) {
@@ -216,13 +225,13 @@ const demoSchema = z.object({
   timezone: z.string().max(80).optional(),
 });
 
-apiRouter.post('/auth/demo', (req, res) => {
+apiRouter.post('/auth/demo', async (req, res) => {
   const parsed = demoSchema.safeParse(req.body || {});
   const today = parsed.success && parsed.data.today ? parsed.data.today : format(new Date(), 'yyyy-MM-dd');
   const tz = parsed.success && parsed.data.timezone ? parsed.data.timezone : 'UTC';
   const demoEmail = 'demo@lifeflow.app';
 
-  const result = mutateDb((db) => {
+  const result = await mutateDb({ email: demoEmail }, (db) => {
     let demoUser = db.users.find((u) => u.email === demoEmail);
     if (!demoUser) {
       const userId = crypto.randomUUID();
@@ -260,13 +269,13 @@ apiRouter.post('/auth/demo', (req, res) => {
   res.json({ ...result, sessionToken: token });
 });
 
-apiRouter.post('/auth/logout', (req, res) => {
+apiRouter.post('/auth/logout', async (req, res) => {
   clearSessionCookie(req, res);
   res.json({ ok: true });
 });
 
-apiRouter.get('/auth/me', requireAuth, (req: AuthRequest, res: Response) => {
-  const db = loadDb();
+apiRouter.get('/auth/me', requireAuth, async (req: AuthRequest, res: Response) => {
+  const db = await loadDb({ userId: req.userId });
   const user = db.users.find((u) => u.id === req.userId);
   if (!user) {
     res.status(401).json({ error: 'User not found' });
@@ -282,7 +291,7 @@ const profileSchema = z.object({
   email: z.string().trim().email().max(120),
 });
 
-apiRouter.patch('/profile', requireAuth, (req: AuthRequest, res: Response) => {
+apiRouter.patch('/profile', requireAuth, async (req: AuthRequest, res: Response) => {
   const parsed = profileSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid profile data' });
@@ -290,7 +299,7 @@ apiRouter.patch('/profile', requireAuth, (req: AuthRequest, res: Response) => {
   }
   const email = parsed.data.email.toLowerCase();
   try {
-    const updated = mutateDb((db) => {
+    const updated = await mutateDb({ userId: req.userId, email }, (db) => {
       const duplicate = db.users.find((u) => u.email.toLowerCase() === email && u.id !== req.userId);
       if (duplicate) throw new Error('EMAIL_EXISTS');
       const user = db.users.find((u) => u.id === req.userId);
@@ -325,19 +334,19 @@ const settingsSchema = z.object({
   reminderLeadMinutes: z.number().int().min(1).max(60),
 });
 
-apiRouter.get('/settings', requireAuth, (req: AuthRequest, res: Response) => {
-  const db = loadDb();
+apiRouter.get('/settings', requireAuth, async (req: AuthRequest, res: Response) => {
+  const db = await loadDb({ userId: req.userId });
   const settings = db.userSettings.find((s) => s.userId === req.userId) || createDefaultSettings(req.userId!);
   res.json({ settings });
 });
 
-apiRouter.put('/settings', requireAuth, (req: AuthRequest, res: Response) => {
+apiRouter.put('/settings', requireAuth, async (req: AuthRequest, res: Response) => {
   const parsed = settingsSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid settings' });
     return;
   }
-  const settings = mutateDb((db) => {
+  const settings = await mutateDb({ userId: req.userId }, (db) => {
     const existing = db.userSettings.find((s) => s.userId === req.userId);
     const next = {
       ...parsed.data,
@@ -364,8 +373,8 @@ const categorySchema = z.object({
   type: z.enum(['productive', 'personal', 'rest', 'distraction', 'neutral']),
 });
 
-apiRouter.get('/categories', requireAuth, (req: AuthRequest, res: Response) => {
-  const db = loadDb();
+apiRouter.get('/categories', requireAuth, async (req: AuthRequest, res: Response) => {
+  const db = await loadDb({ userId: req.userId });
   const includeDeleted = req.query.includeDeleted === 'true';
   const categories = db.categories.filter(
     (c) => c.userId === req.userId && (includeDeleted || !c.isDeleted)
@@ -373,14 +382,14 @@ apiRouter.get('/categories', requireAuth, (req: AuthRequest, res: Response) => {
   res.json({ categories });
 });
 
-apiRouter.post('/categories', requireAuth, (req: AuthRequest, res: Response) => {
+apiRouter.post('/categories', requireAuth, async (req: AuthRequest, res: Response) => {
   const parsed = categorySchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid category' });
     return;
   }
   const now = new Date().toISOString();
-  const category: Category = mutateDb((db) => {
+  const category: Category = await mutateDb({ userId: req.userId }, (db) => {
     const newCat: Category = {
       id: crypto.randomUUID(),
       userId: req.userId!,
@@ -395,13 +404,13 @@ apiRouter.post('/categories', requireAuth, (req: AuthRequest, res: Response) => 
   res.status(201).json({ category });
 });
 
-apiRouter.patch('/categories/:id', requireAuth, (req: AuthRequest, res: Response) => {
+apiRouter.patch('/categories/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   const parsed = categorySchema.partial().safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid category update' });
     return;
   }
-  const category = mutateDb((db) => {
+  const category = await mutateDb({ userId: req.userId }, (db) => {
     const cat = db.categories.find((c) => c.id === req.params.id && c.userId === req.userId && !c.isDeleted);
     if (!cat) return null;
     Object.assign(cat, parsed.data, { updatedAt: new Date().toISOString() });
@@ -414,8 +423,8 @@ apiRouter.patch('/categories/:id', requireAuth, (req: AuthRequest, res: Response
   res.json({ category });
 });
 
-apiRouter.delete('/categories/:id', requireAuth, (req: AuthRequest, res: Response) => {
-  const deleted = mutateDb((db) => {
+apiRouter.delete('/categories/:id', requireAuth, async (req: AuthRequest, res: Response) => {
+  const deleted = await mutateDb({ userId: req.userId }, (db) => {
     const cat = db.categories.find((c) => c.id === req.params.id && c.userId === req.userId);
     if (!cat) return false;
     // Soft delete preserves historical activity records and category snapshots
@@ -431,11 +440,11 @@ apiRouter.delete('/categories/:id', requireAuth, (req: AuthRequest, res: Respons
 });
 
 // ==================== DAILY ROUTINES & ACTIVITIES ====================
-apiRouter.get('/routines', requireAuth, (req: AuthRequest, res: Response) => {
+apiRouter.get('/routines', requireAuth, async (req: AuthRequest, res: Response) => {
   const date = typeof req.query.date === 'string' && dateRegex.test(req.query.date)
     ? req.query.date
     : format(new Date(), 'yyyy-MM-dd');
-  const db = loadDb();
+  const db = await loadDb({ userId: req.userId });
   const routine = db.dailyRoutines.find((r) => r.userId === req.userId && r.date === date) || null;
   const activities = db.activities
     .filter((a) => a.userId === req.userId && a.date === date)
@@ -450,7 +459,7 @@ const routineMetaSchema = z.object({
   dailyGoal: z.string().trim().max(240).default(''),
 });
 
-apiRouter.put('/routines/:date', requireAuth, (req: AuthRequest, res: Response) => {
+apiRouter.put('/routines/:date', requireAuth, async (req: AuthRequest, res: Response) => {
   const { date } = req.params;
   if (!dateRegex.test(date)) {
     res.status(400).json({ error: 'Invalid date format (YYYY-MM-DD)' });
@@ -461,7 +470,7 @@ apiRouter.put('/routines/:date', requireAuth, (req: AuthRequest, res: Response) 
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid routine details' });
     return;
   }
-  const routine = mutateDb((db) => {
+  const routine = await mutateDb({ userId: req.userId }, (db) => {
     const now = new Date().toISOString();
     let r = db.dailyRoutines.find((x) => x.userId === req.userId && x.date === date);
     if (r) {
@@ -500,7 +509,7 @@ const activityCreateSchema = z.object({
   allowOverlap: z.boolean().optional(),
 });
 
-apiRouter.post('/activities', requireAuth, (req: AuthRequest, res: Response) => {
+apiRouter.post('/activities', requireAuth, async (req: AuthRequest, res: Response) => {
   const parsed = activityCreateSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid activity fields' });
@@ -517,7 +526,7 @@ apiRouter.post('/activities', requireAuth, (req: AuthRequest, res: Response) => 
   const plannedMinutes = d.isUnscheduled ? Math.max(15, endMin > startMin ? endMin - startMin : 30) : endMin - startMin;
 
   try {
-    const activity = mutateDb((db) => {
+    const activity = await mutateDb({ userId: req.userId }, (db) => {
       const cat = db.categories.find((c) => c.id === d.categoryId && c.userId === req.userId);
       if (!cat) throw new Error('CATEGORY_NOT_FOUND');
 
@@ -598,11 +607,11 @@ const activityUpdateSchema = z.object({
   priority: z.enum(['low', 'medium', 'high']).optional(),
   notes: z.string().trim().max(500).optional(),
   isUnscheduled: z.boolean().optional(),
-  status: z.enum(['planned', 'completed', 'skipped', 'missed']).optional(),
+  status: z.enum(['planned', 'completed', 'partial', 'missed']).optional(),
   allowOverlap: z.boolean().optional(),
 });
 
-apiRouter.patch('/activities/:id', requireAuth, (req: AuthRequest, res: Response) => {
+apiRouter.patch('/activities/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   const parsed = activityUpdateSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid update fields' });
@@ -610,7 +619,7 @@ apiRouter.patch('/activities/:id', requireAuth, (req: AuthRequest, res: Response
   }
 
   try {
-    const updated = mutateDb((db) => {
+    const updated = await mutateDb({ userId: req.userId }, (db) => {
       const act = db.activities.find((a) => a.id === req.params.id && a.userId === req.userId);
       if (!act) throw new Error('NOT_FOUND');
 
@@ -655,22 +664,9 @@ apiRouter.patch('/activities/:id', requireAuth, (req: AuthRequest, res: Response
 
       if (parsed.data.status !== undefined) {
         act.status = parsed.data.status;
-        // Close any active session for this activity if manually completed/skipped
-        const activeSess = db.activitySessions.find(
-          (s) => s.activityId === act.id && s.userId === req.userId && (s.state === 'running' || s.state === 'paused')
+        act.actualSeconds = Math.round(
+          act.plannedMinutes * 60 * (act.status === 'completed' ? 1 : act.status === 'partial' ? 0.5 : 0)
         );
-        if (activeSess) {
-          const nowMs = Date.now();
-          let totalSec = activeSess.accumulatedSeconds;
-          if (activeSess.state === 'running') {
-            totalSec += Math.max(0, Math.floor((nowMs - Date.parse(activeSess.startedAt)) / 1000));
-          }
-          activeSess.accumulatedSeconds = totalSec;
-          activeSess.endedAt = new Date(nowMs).toISOString();
-          activeSess.state = parsed.data.status === 'skipped' ? 'skipped' : 'completed';
-          activeSess.updatedAt = new Date(nowMs).toISOString();
-          act.actualSeconds = totalSec;
-        }
       }
 
       act.updatedAt = new Date().toISOString();
@@ -691,14 +687,11 @@ apiRouter.patch('/activities/:id', requireAuth, (req: AuthRequest, res: Response
   }
 });
 
-apiRouter.delete('/activities/:id', requireAuth, (req: AuthRequest, res: Response) => {
-  const ok = mutateDb((db) => {
+apiRouter.delete('/activities/:id', requireAuth, async (req: AuthRequest, res: Response) => {
+  const ok = await mutateDb({ userId: req.userId }, (db) => {
     const idx = db.activities.findIndex((a) => a.id === req.params.id && a.userId === req.userId);
     if (idx === -1) return false;
     db.activities.splice(idx, 1);
-    db.activitySessions = db.activitySessions.filter(
-      (s) => !(s.activityId === req.params.id && s.userId === req.userId)
-    );
     return true;
   });
   if (!ok) {
@@ -708,14 +701,14 @@ apiRouter.delete('/activities/:id', requireAuth, (req: AuthRequest, res: Respons
   res.json({ ok: true });
 });
 
-apiRouter.post('/activities/reorder', requireAuth, (req: AuthRequest, res: Response) => {
+apiRouter.post('/activities/reorder', requireAuth, async (req: AuthRequest, res: Response) => {
   const schema = z.object({ orderedIds: z.array(z.string().min(1)).min(1) });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid order list' });
     return;
   }
-  mutateDb((db) => {
+  await mutateDb({ userId: req.userId }, (db) => {
     parsed.data.orderedIds.forEach((id, idx) => {
       const act = db.activities.find((a) => a.id === id && a.userId === req.userId);
       if (act) {
@@ -728,7 +721,7 @@ apiRouter.post('/activities/reorder', requireAuth, (req: AuthRequest, res: Respo
 });
 
 // Copy routine from sourceDate to targetDate (creates independent records!)
-apiRouter.post('/routines/copy', requireAuth, (req: AuthRequest, res: Response) => {
+apiRouter.post('/routines/copy', requireAuth, async (req: AuthRequest, res: Response) => {
   const schema = z.object({
     sourceDate: z.string().regex(dateRegex),
     targetDate: z.string().regex(dateRegex),
@@ -747,7 +740,7 @@ apiRouter.post('/routines/copy', requireAuth, (req: AuthRequest, res: Response) 
   }
 
   try {
-    const result = mutateDb((db) => {
+    const result = await mutateDb({ userId: req.userId }, (db) => {
       const srcRoutine = db.dailyRoutines.find((r) => r.userId === req.userId && r.date === sourceDate);
       let srcActs = db.activities
         .filter((a) => a.userId === req.userId && a.date === sourceDate)
@@ -815,216 +808,6 @@ apiRouter.post('/routines/copy', requireAuth, (req: AuthRequest, res: Response) 
   }
 });
 
-// ==================== LIVE ACTIVITY TIMER SESSIONS ====================
-apiRouter.get('/sessions/active', requireAuth, (req: AuthRequest, res: Response) => {
-  const db = loadDb();
-  const session = db.activitySessions.find(
-    (s) => s.userId === req.userId && (s.state === 'running' || s.state === 'paused')
-  ) || null;
-  const activity = session
-    ? db.activities.find((a) => a.id === session.activityId && a.userId === req.userId) || null
-    : null;
-  res.json({ session, activity, serverTime: new Date().toISOString() });
-});
-
-apiRouter.get('/sessions', requireAuth, (req: AuthRequest, res: Response) => {
-  const date = typeof req.query.date === 'string' && dateRegex.test(req.query.date) ? req.query.date : null;
-  const db = loadDb();
-  const sessions = db.activitySessions.filter(
-    (s) => s.userId === req.userId && (!date || s.date === date)
-  );
-  res.json({ sessions });
-});
-
-apiRouter.post('/sessions/start', requireAuth, (req: AuthRequest, res: Response) => {
-  const schema = z.object({ activityId: z.string().min(1) });
-  const parsed = schema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'activityId is required' });
-    return;
-  }
-
-  try {
-    const result = mutateDb((db) => {
-      const active = db.activitySessions.find(
-        (s) => s.userId === req.userId && (s.state === 'running' || s.state === 'paused')
-      );
-      if (active) {
-        throw new Error('ACTIVE_EXISTS');
-      }
-
-      const act = db.activities.find((a) => a.id === parsed.data.activityId && a.userId === req.userId);
-      if (!act) throw new Error('NOT_FOUND');
-
-      const nowIso = new Date().toISOString();
-      const session: ActivitySession = {
-        id: crypto.randomUUID(),
-        userId: req.userId!,
-        activityId: act.id,
-        date: act.date,
-        startedAt: nowIso,
-        pausedAt: null,
-        endedAt: null,
-        accumulatedSeconds: act.actualSeconds || 0,
-        state: 'running',
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      };
-      db.activitySessions.push(session);
-      act.status = 'running';
-      act.updatedAt = nowIso;
-      return { session, activity: act };
-    });
-
-    res.status(201).json({ ...result, serverTime: new Date().toISOString() });
-  } catch (err: unknown) {
-    if (err instanceof Error && err.message === 'ACTIVE_EXISTS') {
-      res.status(409).json({ error: 'Another activity timer is already active. Pause or complete it first.' });
-      return;
-    }
-    if (err instanceof Error && err.message === 'NOT_FOUND') {
-      res.status(404).json({ error: 'Activity not found' });
-      return;
-    }
-    res.status(500).json({ error: 'Failed to start timer' });
-  }
-});
-
-apiRouter.post('/sessions/pause', requireAuth, (req: AuthRequest, res: Response) => {
-  try {
-    const result = mutateDb((db) => {
-      const session = db.activitySessions.find(
-        (s) => s.userId === req.userId && s.state === 'running'
-      );
-      if (!session) throw new Error('NO_RUNNING');
-      const nowMs = Date.now();
-      const nowIso = new Date(nowMs).toISOString();
-      const delta = Math.max(0, Math.floor((nowMs - Date.parse(session.startedAt)) / 1000));
-      session.accumulatedSeconds += delta;
-      session.pausedAt = nowIso;
-      session.state = 'paused';
-      session.updatedAt = nowIso;
-
-      const act = db.activities.find((a) => a.id === session.activityId && a.userId === req.userId);
-      if (act) {
-        act.status = 'paused';
-        act.actualSeconds = session.accumulatedSeconds;
-        act.updatedAt = nowIso;
-      }
-      return { session, activity: act || null };
-    });
-    res.json({ ...result, serverTime: new Date().toISOString() });
-  } catch (err: unknown) {
-    if (err instanceof Error && err.message === 'NO_RUNNING') {
-      res.status(400).json({ error: 'No running timer to pause.' });
-      return;
-    }
-    res.status(500).json({ error: 'Failed to pause timer' });
-  }
-});
-
-apiRouter.post('/sessions/resume', requireAuth, (req: AuthRequest, res: Response) => {
-  try {
-    const result = mutateDb((db) => {
-      const session = db.activitySessions.find(
-        (s) => s.userId === req.userId && s.state === 'paused'
-      );
-      if (!session) throw new Error('NO_PAUSED');
-      const nowIso = new Date().toISOString();
-      session.startedAt = nowIso;
-      session.pausedAt = null;
-      session.state = 'running';
-      session.updatedAt = nowIso;
-
-      const act = db.activities.find((a) => a.id === session.activityId && a.userId === req.userId);
-      if (act) {
-        act.status = 'running';
-        act.updatedAt = nowIso;
-      }
-      return { session, activity: act || null };
-    });
-    res.json({ ...result, serverTime: new Date().toISOString() });
-  } catch (err: unknown) {
-    if (err instanceof Error && err.message === 'NO_PAUSED') {
-      res.status(400).json({ error: 'No paused timer to resume.' });
-      return;
-    }
-    res.status(500).json({ error: 'Failed to resume timer' });
-  }
-});
-
-apiRouter.post('/sessions/complete', requireAuth, (req: AuthRequest, res: Response) => {
-  try {
-    const result = mutateDb((db) => {
-      const session = db.activitySessions.find(
-        (s) => s.userId === req.userId && (s.state === 'running' || s.state === 'paused')
-      );
-      if (!session) throw new Error('NO_ACTIVE');
-      const nowMs = Date.now();
-      const nowIso = new Date(nowMs).toISOString();
-      let total = session.accumulatedSeconds;
-      if (session.state === 'running') {
-        total += Math.max(0, Math.floor((nowMs - Date.parse(session.startedAt)) / 1000));
-      }
-      session.accumulatedSeconds = total;
-      session.endedAt = nowIso;
-      session.state = 'completed';
-      session.updatedAt = nowIso;
-
-      const act = db.activities.find((a) => a.id === session.activityId && a.userId === req.userId);
-      if (act) {
-        act.status = 'completed';
-        act.actualSeconds = total;
-        act.updatedAt = nowIso;
-      }
-      return { session, activity: act || null };
-    });
-    res.json(result);
-  } catch (err: unknown) {
-    if (err instanceof Error && err.message === 'NO_ACTIVE') {
-      res.status(400).json({ error: 'No active timer to complete.' });
-      return;
-    }
-    res.status(500).json({ error: 'Failed to complete activity' });
-  }
-});
-
-apiRouter.post('/sessions/skip', requireAuth, (req: AuthRequest, res: Response) => {
-  try {
-    const result = mutateDb((db) => {
-      const session = db.activitySessions.find(
-        (s) => s.userId === req.userId && (s.state === 'running' || s.state === 'paused')
-      );
-      if (!session) throw new Error('NO_ACTIVE');
-      const nowMs = Date.now();
-      const nowIso = new Date(nowMs).toISOString();
-      let total = session.accumulatedSeconds;
-      if (session.state === 'running') {
-        total += Math.max(0, Math.floor((nowMs - Date.parse(session.startedAt)) / 1000));
-      }
-      session.accumulatedSeconds = total;
-      session.endedAt = nowIso;
-      session.state = 'skipped';
-      session.updatedAt = nowIso;
-
-      const act = db.activities.find((a) => a.id === session.activityId && a.userId === req.userId);
-      if (act) {
-        act.status = 'skipped';
-        act.actualSeconds = total;
-        act.updatedAt = nowIso;
-      }
-      return { session, activity: act || null };
-    });
-    res.json(result);
-  } catch (err: unknown) {
-    if (err instanceof Error && err.message === 'NO_ACTIVE') {
-      res.status(400).json({ error: 'No active timer to skip.' });
-      return;
-    }
-    res.status(500).json({ error: 'Failed to skip activity' });
-  }
-});
-
 // ==================== ROUTINE TEMPLATES ====================
 const templateItemSchema = z.object({
   title: z.string().trim().min(1).max(140),
@@ -1049,20 +832,20 @@ const templateSchema = z.object({
   items: z.array(templateItemSchema).min(1),
 });
 
-apiRouter.get('/templates', requireAuth, (req: AuthRequest, res: Response) => {
-  const db = loadDb();
+apiRouter.get('/templates', requireAuth, async (req: AuthRequest, res: Response) => {
+  const db = await loadDb({ userId: req.userId });
   const templates = db.routineTemplates.filter((t) => t.userId === req.userId);
   res.json({ templates });
 });
 
-apiRouter.post('/templates', requireAuth, (req: AuthRequest, res: Response) => {
+apiRouter.post('/templates', requireAuth, async (req: AuthRequest, res: Response) => {
   const parsed = templateSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid template data' });
     return;
   }
   const now = new Date().toISOString();
-  const template: RoutineTemplate = mutateDb((db) => {
+  const template: RoutineTemplate = await mutateDb({ userId: req.userId }, (db) => {
     const created: RoutineTemplate = {
       id: crypto.randomUUID(),
       userId: req.userId!,
@@ -1086,13 +869,13 @@ apiRouter.post('/templates', requireAuth, (req: AuthRequest, res: Response) => {
   res.status(201).json({ template });
 });
 
-apiRouter.patch('/templates/:id', requireAuth, (req: AuthRequest, res: Response) => {
+apiRouter.patch('/templates/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   const parsed = templateSchema.partial().safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid template update' });
     return;
   }
-  const updated = mutateDb((db) => {
+  const updated = await mutateDb({ userId: req.userId }, (db) => {
     const tpl = db.routineTemplates.find((t) => t.id === req.params.id && t.userId === req.userId);
     if (!tpl) return null;
     Object.assign(tpl, parsed.data, { updatedAt: new Date().toISOString() });
@@ -1105,8 +888,8 @@ apiRouter.patch('/templates/:id', requireAuth, (req: AuthRequest, res: Response)
   res.json({ template: updated });
 });
 
-apiRouter.delete('/templates/:id', requireAuth, (req: AuthRequest, res: Response) => {
-  const ok = mutateDb((db) => {
+apiRouter.delete('/templates/:id', requireAuth, async (req: AuthRequest, res: Response) => {
+  const ok = await mutateDb({ userId: req.userId }, (db) => {
     const idx = db.routineTemplates.findIndex((t) => t.id === req.params.id && t.userId === req.userId);
     if (idx === -1) return false;
     db.routineTemplates.splice(idx, 1);
@@ -1177,7 +960,7 @@ function instantiateTemplateForDate(
   return { routine, activities: createdActivities };
 }
 
-apiRouter.post('/routines/apply-template', requireAuth, (req: AuthRequest, res: Response) => {
+apiRouter.post('/routines/apply-template', requireAuth, async (req: AuthRequest, res: Response) => {
   const schema = z.object({
     templateId: z.string().min(1),
     targetDate: z.string().regex(dateRegex),
@@ -1188,7 +971,7 @@ apiRouter.post('/routines/apply-template', requireAuth, (req: AuthRequest, res: 
     res.status(400).json({ error: 'Invalid template application payload' });
     return;
   }
-  const result = mutateDb((db) => {
+  const result = await mutateDb({ userId: req.userId }, (db) => {
     const tpl = db.routineTemplates.find((t) => t.id === parsed.data.templateId && t.userId === req.userId);
     if (!tpl) return null;
     return instantiateTemplateForDate(db, req.userId!, tpl, parsed.data.targetDate, parsed.data.replaceExisting);
@@ -1200,7 +983,7 @@ apiRouter.post('/routines/apply-template', requireAuth, (req: AuthRequest, res: 
   res.status(201).json(result);
 });
 
-apiRouter.post('/templates/:id/schedule', requireAuth, (req: AuthRequest, res: Response) => {
+apiRouter.post('/templates/:id/schedule', requireAuth, async (req: AuthRequest, res: Response) => {
   const schema = z.object({
     startDate: z.string().regex(dateRegex),
     endDate: z.string().regex(dateRegex),
@@ -1219,7 +1002,7 @@ apiRouter.post('/templates/:id/schedule', requireAuth, (req: AuthRequest, res: R
   }
 
   const days = eachDayOfInterval({ start, end }).slice(0, 31);
-  const createdDates = mutateDb((db) => {
+  const createdDates = await mutateDb({ userId: req.userId }, (db) => {
     const tpl = db.routineTemplates.find((t) => t.id === req.params.id && t.userId === req.userId);
     if (!tpl) return null;
     const applied: string[] = [];
@@ -1281,18 +1064,18 @@ const reflectionSchema = z.object({
   isCompleted: z.boolean().default(true),
 });
 
-apiRouter.get('/reflections', requireAuth, (req: AuthRequest, res: Response) => {
+apiRouter.get('/reflections', requireAuth, async (req: AuthRequest, res: Response) => {
   const date = typeof req.query.date === 'string' && dateRegex.test(req.query.date)
     ? req.query.date
     : format(new Date(), 'yyyy-MM-dd');
-  const db = loadDb();
+  const db = await loadDb({ userId: req.userId });
   const reflection = db.reflections.find((r) => r.userId === req.userId && r.date === date) || null;
   const activities = db.activities.filter((a) => a.userId === req.userId && a.date === date);
   const stats = computeDayStats(activities, date);
   res.json({ reflection, stats, activities });
 });
 
-// apiRouter.put('/reflections/:date', requireAuth, (req: AuthRequest, res: Response) => {
+// apiRouter.put('/reflections/:date', requireAuth, async (req: AuthRequest, res: Response) => {
 //   const { date } = req.params;
 //   if (!dateRegex.test(date)) {
 //     res.status(400).json({ error: 'Invalid date format' });
@@ -1303,7 +1086,7 @@ apiRouter.get('/reflections', requireAuth, (req: AuthRequest, res: Response) => 
 //     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid reflection input' });
 //     return;
 //   }
-//   const reflection = mutateDb((db) => {
+//   const reflection = await mutateDb({ userId: req.userId }, (db) => {
 //     const now = new Date().toISOString();
 //     let existing = db.reflections.find((r) => r.userId === req.userId && r.date === date);
 //     if (existing) {
@@ -1327,7 +1110,7 @@ apiRouter.get('/reflections', requireAuth, (req: AuthRequest, res: Response) => 
 // ==================== GOALS & HABITS ====================
 
 
-apiRouter.put('/reflections/:date', requireAuth, (req: AuthRequest, res: Response) => {
+apiRouter.put('/reflections/:date', requireAuth, async (req: AuthRequest, res: Response) => {
   const { date } = req.params;
 
   if (!dateRegex.test(date)) {
@@ -1344,7 +1127,7 @@ apiRouter.put('/reflections/:date', requireAuth, (req: AuthRequest, res: Respons
     return;
   }
 
-  const reflection = mutateDb((db) => {
+  const reflection = await mutateDb({ userId: req.userId }, (db) => {
     const now = new Date().toISOString();
 
     // Find all reflections for this user and date
@@ -1406,20 +1189,20 @@ const goalSchema = z.object({
   status: z.enum(['active', 'completed', 'archived']).default('active'),
 });
 
-apiRouter.get('/goals', requireAuth, (req: AuthRequest, res: Response) => {
-  const db = loadDb();
+apiRouter.get('/goals', requireAuth, async (req: AuthRequest, res: Response) => {
+  const db = await loadDb({ userId: req.userId });
   const goals = db.goals.filter((g) => g.userId === req.userId);
   res.json({ goals });
 });
 
-apiRouter.post('/goals', requireAuth, (req: AuthRequest, res: Response) => {
+apiRouter.post('/goals', requireAuth, async (req: AuthRequest, res: Response) => {
   const parsed = goalSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid goal' });
     return;
   }
   const now = new Date().toISOString();
-  const goal = mutateDb((db) => {
+  const goal = await mutateDb({ userId: req.userId }, (db) => {
     const created = {
       id: crypto.randomUUID(),
       userId: req.userId!,
@@ -1434,13 +1217,13 @@ apiRouter.post('/goals', requireAuth, (req: AuthRequest, res: Response) => {
   res.status(201).json({ goal });
 });
 
-apiRouter.patch('/goals/:id', requireAuth, (req: AuthRequest, res: Response) => {
+apiRouter.patch('/goals/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   const parsed = goalSchema.partial().safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid goal update' });
     return;
   }
-  const goal = mutateDb((db) => {
+  const goal = await mutateDb({ userId: req.userId }, (db) => {
     const g = db.goals.find((x) => x.id === req.params.id && x.userId === req.userId);
     if (!g) return null;
     Object.assign(g, parsed.data, { updatedAt: new Date().toISOString() });
@@ -1458,8 +1241,8 @@ apiRouter.patch('/goals/:id', requireAuth, (req: AuthRequest, res: Response) => 
   res.json({ goal });
 });
 
-apiRouter.delete('/goals/:id', requireAuth, (req: AuthRequest, res: Response) => {
-  const ok = mutateDb((db) => {
+apiRouter.delete('/goals/:id', requireAuth, async (req: AuthRequest, res: Response) => {
+  const ok = await mutateDb({ userId: req.userId }, (db) => {
     const idx = db.goals.findIndex((g) => g.id === req.params.id && g.userId === req.userId);
     if (idx === -1) return false;
     db.goals.splice(idx, 1);
@@ -1476,21 +1259,21 @@ const habitSchema = z.object({
   targetPerWeek: z.number().int().min(1).max(7).default(5),
 });
 
-apiRouter.get('/habits', requireAuth, (req: AuthRequest, res: Response) => {
-  const db = loadDb();
+apiRouter.get('/habits', requireAuth, async (req: AuthRequest, res: Response) => {
+  const db = await loadDb({ userId: req.userId });
   const habits = db.habits.filter((h) => h.userId === req.userId);
   const logs = db.habitLogs.filter((l) => l.userId === req.userId);
   res.json({ habits, logs });
 });
 
-apiRouter.post('/habits', requireAuth, (req: AuthRequest, res: Response) => {
+apiRouter.post('/habits', requireAuth, async (req: AuthRequest, res: Response) => {
   const parsed = habitSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid habit' });
     return;
   }
   const now = new Date().toISOString();
-  const habit = mutateDb((db) => {
+  const habit = await mutateDb({ userId: req.userId }, (db) => {
     const created = {
       id: crypto.randomUUID(),
       userId: req.userId!,
@@ -1504,13 +1287,13 @@ apiRouter.post('/habits', requireAuth, (req: AuthRequest, res: Response) => {
   res.status(201).json({ habit });
 });
 
-apiRouter.patch('/habits/:id', requireAuth, (req: AuthRequest, res: Response) => {
+apiRouter.patch('/habits/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   const parsed = habitSchema.partial().safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid habit update' });
     return;
   }
-  const habit = mutateDb((db) => {
+  const habit = await mutateDb({ userId: req.userId }, (db) => {
     const h = db.habits.find((x) => x.id === req.params.id && x.userId === req.userId);
     if (!h) return null;
     Object.assign(h, parsed.data, { updatedAt: new Date().toISOString() });
@@ -1520,8 +1303,8 @@ apiRouter.patch('/habits/:id', requireAuth, (req: AuthRequest, res: Response) =>
   res.json({ habit });
 });
 
-apiRouter.delete('/habits/:id', requireAuth, (req: AuthRequest, res: Response) => {
-  const ok = mutateDb((db) => {
+apiRouter.delete('/habits/:id', requireAuth, async (req: AuthRequest, res: Response) => {
+  const ok = await mutateDb({ userId: req.userId }, (db) => {
     const idx = db.habits.findIndex((h) => h.id === req.params.id && h.userId === req.userId);
     if (idx === -1) return false;
     db.habits.splice(idx, 1);
@@ -1532,14 +1315,14 @@ apiRouter.delete('/habits/:id', requireAuth, (req: AuthRequest, res: Response) =
   res.json({ ok: true });
 });
 
-apiRouter.post('/habits/:id/toggle', requireAuth, (req: AuthRequest, res: Response) => {
+apiRouter.post('/habits/:id/toggle', requireAuth, async (req: AuthRequest, res: Response) => {
   const schema = z.object({ date: z.string().regex(dateRegex) });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Valid date required' });
     return;
   }
-  const result = mutateDb((db) => {
+  const result = await mutateDb({ userId: req.userId }, (db) => {
     const habit = db.habits.find((h) => h.id === req.params.id && h.userId === req.userId);
     if (!habit) return null;
     const existingIdx = db.habitLogs.findIndex(
@@ -1564,7 +1347,7 @@ apiRouter.post('/habits/:id/toggle', requireAuth, (req: AuthRequest, res: Respon
 });
 
 // ==================== ANALYTICS & REPORTS ====================
-apiRouter.get('/analytics', requireAuth, (req: AuthRequest, res: Response) => {
+apiRouter.get('/analytics', requireAuth, async (req: AuthRequest, res: Response) => {
   const startDate = typeof req.query.startDate === 'string' && dateRegex.test(req.query.startDate)
     ? req.query.startDate
     : format(new Date(), 'yyyy-MM-dd');
@@ -1578,7 +1361,7 @@ apiRouter.get('/analytics', requireAuth, (req: AuthRequest, res: Response) => {
     ? req.query.prevEndDate
     : null;
 
-  const db = loadDb();
+  const db = await loadDb({ userId: req.userId });
   const userActs = db.activities.filter(
     (a) => a.userId === req.userId && a.date >= startDate && a.date <= endDate
   );
@@ -1692,7 +1475,7 @@ apiRouter.get('/analytics', requireAuth, (req: AuthRequest, res: Response) => {
 });
 
 // ==================== HISTORY & SEARCH ====================
-apiRouter.get('/history', requireAuth, (req: AuthRequest, res: Response) => {
+apiRouter.get('/history', requireAuth, async (req: AuthRequest, res: Response) => {
   const month = typeof req.query.month === 'string' && /^\d{4}-\d{2}$/.test(req.query.month)
     ? req.query.month
     : format(new Date(), 'yyyy-MM');
@@ -1700,7 +1483,7 @@ apiRouter.get('/history', requireAuth, (req: AuthRequest, res: Response) => {
   const categoryId = typeof req.query.categoryId === 'string' ? req.query.categoryId : '';
   const status = typeof req.query.status === 'string' ? req.query.status : '';
 
-  const db = loadDb();
+  const db = await loadDb({ userId: req.userId });
   const userActs = db.activities.filter((a) => a.userId === req.userId);
   const userReflections = db.reflections.filter((r) => r.userId === req.userId);
 
@@ -1750,27 +1533,26 @@ apiRouter.get('/history', requireAuth, (req: AuthRequest, res: Response) => {
   });
 });
 
-apiRouter.get('/history/day/:date', requireAuth, (req: AuthRequest, res: Response) => {
+apiRouter.get('/history/day/:date', requireAuth, async (req: AuthRequest, res: Response) => {
   const { date } = req.params;
   if (!dateRegex.test(date)) {
     res.status(400).json({ error: 'Invalid date format' });
     return;
   }
-  const db = loadDb();
+  const db = await loadDb({ userId: req.userId });
   const routine = db.dailyRoutines.find((r) => r.userId === req.userId && r.date === date) || null;
   const activities = db.activities
     .filter((a) => a.userId === req.userId && a.date === date)
     .sort((a, b) => a.sortOrder - b.sortOrder || a.startTime.localeCompare(b.startTime));
-  const sessions = db.activitySessions.filter((s) => s.userId === req.userId && s.date === date);
   const reflection = db.reflections.find((r) => r.userId === req.userId && r.date === date) || null;
   const stats = computeDayStats(activities, date);
 
-  res.json({ routine, activities, sessions, reflection, stats });
+  res.json({ routine, activities, reflection, stats });
 });
 
 // ==================== DATA EXPORT ====================
-apiRouter.get('/export', requireAuth, (req: AuthRequest, res: Response) => {
-  const db = loadDb();
+apiRouter.get('/export', requireAuth, async (req: AuthRequest, res: Response) => {
+  const db = await loadDb({ userId: req.userId });
   const user = db.users.find((u) => u.id === req.userId);
   if (!user) return void res.status(404).json({ error: 'User not found' });
 
@@ -1781,7 +1563,6 @@ apiRouter.get('/export', requireAuth, (req: AuthRequest, res: Response) => {
     categories: db.categories.filter((c) => c.userId === req.userId),
     dailyRoutines: db.dailyRoutines.filter((r) => r.userId === req.userId),
     activities: db.activities.filter((a) => a.userId === req.userId),
-    activitySessions: db.activitySessions.filter((s) => s.userId === req.userId),
     routineTemplates: db.routineTemplates.filter((t) => t.userId === req.userId),
     reflections: db.reflections.filter((r) => r.userId === req.userId),
     goals: db.goals.filter((g) => g.userId === req.userId),
